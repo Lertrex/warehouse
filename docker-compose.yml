@@ -1,0 +1,244 @@
+
+networks:
+  warehouse-net:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:
+  rabbitmq-data:
+
+services:
+  # ─── Infrastructure ────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: warehouse-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: warehouse
+      POSTGRES_PASSWORD: warehouse_secret
+      POSTGRES_DB: warehouse_db
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./scripts/init-databases.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - warehouse-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U warehouse -d warehouse_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: warehouse-redis
+    restart: unless-stopped
+    command: redis-server --requirepass redis_secret --appendonly yes
+    volumes:
+      - redis-data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - warehouse-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "redis_secret", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: warehouse-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: warehouse
+      RABBITMQ_DEFAULT_PASS: rabbitmq_secret
+      RABBITMQ_DEFAULT_VHOST: warehouse_vhost
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    networks:
+      - warehouse-net
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ─── Microservices ─────────────────────────────────────────────────
+  api-gateway:
+    build:
+      context: ./services/ApiGateway
+      dockerfile: Dockerfile
+    container_name: warehouse-gateway
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ASPNETCORE_URLS=http://+:8080
+    depends_on:
+      - product-service
+      - inventory-service
+      - order-service
+      - report-service
+    networks:
+      - warehouse-net
+
+  product-service:
+    build:
+      context: ./services/ProductService
+      dockerfile: Dockerfile
+    container_name: warehouse-products
+    restart: unless-stopped
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ASPNETCORE_URLS=http://+:8081
+      - ConnectionStrings__Postgres=Host=postgres;Port=5432;Database=warehouse_db;Username=warehouse;Password=warehouse_secret
+      - ConnectionStrings__Redis=redis:6379,password=redis_secret
+      - Jwt__Secret=WarehouseMS_SuperSecret_Key_32chars!
+      - RabbitMQ__Host=rabbitmq
+      - RabbitMQ__VirtualHost=warehouse_vhost
+      - RabbitMQ__Username=warehouse
+      - RabbitMQ__Password=rabbitmq_secret
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - warehouse-net
+
+  inventory-service:
+    build:
+      context: ./services/InventoryService
+      dockerfile: Dockerfile
+    container_name: warehouse-inventory
+    restart: unless-stopped
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ASPNETCORE_URLS=http://+:8082
+      - ConnectionStrings__Postgres=Host=postgres;Port=5432;Database=warehouse_db;Username=warehouse;Password=warehouse_secret
+      - ConnectionStrings__Redis=redis:6379,password=redis_secret
+      - Jwt__Secret=WarehouseMS_SuperSecret_Key_32chars!
+      - RabbitMQ__Host=rabbitmq
+      - RabbitMQ__VirtualHost=warehouse_vhost
+      - RabbitMQ__Username=warehouse
+      - RabbitMQ__Password=rabbitmq_secret
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - warehouse-net
+
+  order-service:
+    build:
+      context: ./services/OrderService
+      dockerfile: Dockerfile
+    container_name: warehouse-orders
+    restart: unless-stopped
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ASPNETCORE_URLS=http://+:8083
+      - ConnectionStrings__Postgres=Host=postgres;Port=5432;Database=warehouse_db;Username=warehouse;Password=warehouse_secret
+      - ConnectionStrings__Redis=redis:6379,password=redis_secret
+      - Jwt__Secret=WarehouseMS_SuperSecret_Key_32chars!
+      - RabbitMQ__Host=rabbitmq
+      - RabbitMQ__VirtualHost=warehouse_vhost
+      - RabbitMQ__Username=warehouse
+      - RabbitMQ__Password=rabbitmq_secret
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - warehouse-net
+
+  report-service:
+    build:
+      context: ./services/ReportService
+      dockerfile: Dockerfile
+    container_name: warehouse-reports
+    restart: unless-stopped
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ASPNETCORE_URLS=http://+:8084
+      - ConnectionStrings__Postgres=Host=postgres;Port=5432;Database=warehouse_db;Username=warehouse;Password=warehouse_secret
+      - ConnectionStrings__Redis=redis:6379,password=redis_secret
+      - RabbitMQ__Host=rabbitmq
+      - RabbitMQ__VirtualHost=warehouse_vhost
+      - RabbitMQ__Username=warehouse
+      - RabbitMQ__Password=rabbitmq_secret
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - warehouse-net
+
+  notification-service:
+    build:
+      context: ./services/NotificationService
+      dockerfile: Dockerfile
+    container_name: warehouse-notifications
+    restart: unless-stopped
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ASPNETCORE_URLS=http://+:8085
+      - RabbitMQ__Host=rabbitmq
+      - RabbitMQ__VirtualHost=warehouse_vhost
+      - RabbitMQ__Username=warehouse
+      - RabbitMQ__Password=rabbitmq_secret
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - warehouse-net
+
+  auth-service:
+    build:
+      context: ./services/AuthService
+      dockerfile: Dockerfile
+    container_name: warehouse-auth
+    restart: unless-stopped
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ASPNETCORE_URLS=http://+:8086
+      - ConnectionStrings__Postgres=Host=postgres;Port=5432;Database=warehouse_db;Username=warehouse;Password=warehouse_secret
+      - Jwt__Secret=WarehouseMS_SuperSecret_Key_32chars!
+      - Jwt__ExpiryMinutes=480
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - warehouse-net
+
+  # ─── Frontend ──────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: warehouse-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - api-gateway
+    networks:
+      - warehouse-net

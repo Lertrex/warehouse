@@ -1,0 +1,28 @@
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.local
+frontend/.env.production
+
+# .NET Build artifacts
+**/bin/
+**/obj/
+
+# Visual Studio / Rider
+**/.vs/
+**/.idea/
+*.user
+*.suo
+*.DotSettings.user
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Secrets / config overrides
+**/appsettings.Development.json
+**/appsettings.Production.json
